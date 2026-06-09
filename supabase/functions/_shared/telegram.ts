@@ -2,6 +2,8 @@
 // thin send wrappers used by the Edge Functions. The bot token only ever
 // appears in the request URL and is never logged.
 
+import { t } from "./i18n.ts";
+
 export type InlineButton = { text: string; callback_data: string };
 export type InlineKeyboard = { inline_keyboard: InlineButton[][] };
 
@@ -19,21 +21,24 @@ export function keyboardGrid(buttons: InlineButton[], perRow: number): InlineKey
   return { inline_keyboard: rows };
 }
 
-// The inline keyboard attached to each daily reminder. callback_data is parsed
-// by the webhook (prefix "fb:") into a workout_log update.
-export const FEEDBACK_KEYBOARD: InlineKeyboard = {
-  inline_keyboard: [
-    [
-      { text: "✅ Done", callback_data: "fb:done" },
-      { text: "💪 Hard", callback_data: "fb:hard" },
+// The inline keyboard attached to each daily reminder, localized to the user's
+// language. callback_data is parsed by the webhook (prefix "fb:") into a
+// workout_log update — it's language-independent, only the labels change.
+export function feedbackKeyboard(lang?: string | null): InlineKeyboard {
+  return {
+    inline_keyboard: [
+      [
+        { text: t("fb.done", lang), callback_data: "fb:done" },
+        { text: t("fb.hard", lang), callback_data: "fb:hard" },
+      ],
+      [
+        { text: t("fb.justRight", lang), callback_data: "fb:just_right" },
+        { text: t("fb.easy", lang), callback_data: "fb:easy" },
+      ],
+      [{ text: t("fb.neckTight", lang), callback_data: "fb:neck_tight" }],
     ],
-    [
-      { text: "👌 Just right", callback_data: "fb:just_right" },
-      { text: "🪶 Easy", callback_data: "fb:easy" },
-    ],
-    [{ text: "🩺 Neck tight", callback_data: "fb:neck_tight" }],
-  ],
-};
+  };
+}
 
 /** Map a feedback callback to the workout_log columns it sets. */
 export function feedbackToLog(

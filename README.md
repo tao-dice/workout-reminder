@@ -54,10 +54,13 @@ The block week cycles 1 → 2 → 3 → 4 → 1 … per user from their `anchor_
 
 `/start` runs a state machine stored in `users.onboarding_state`:
 
-> consent (must tap **I agree (18+)**, stores `consent_at`) → name → sex → age →
-> height → weight → experience → goal → days/week → injuries/areas to avoid →
-> reminder time → confirm → first week generated, `is_active = true`.
+> **language** (🇹🇭 ภาษาไทย / 🇬🇧 English, stores `users.lang`) → consent (must tap
+> **I agree (18+)**, stores `consent_at`) → name → sex → age → height → weight →
+> experience → goal → days/week → injuries/areas to avoid → reminder time →
+> confirm → first week generated, `is_active = true`.
 
+- Language is the **first** step; the rest of onboarding, the daily reminder, and
+  every ack run in the chosen language (see [Languages](#languages)).
 - Inputs are validated and re-asked on bad values.
 - Choosing **neck** (button or free text) sets `max_neck_load = 1`.
 - **Reminder time** offers quick buttons (06:00 / 07:00 / 08:00 / 18:00 / 20:00)
@@ -72,6 +75,20 @@ The block week cycles 1 → 2 → 3 → 4 → 1 … per user from their `anchor_
   `Easy` / `Neck tight`); taps upsert today's `workout_log` row.
 - `/deleteme` deletes the user's `workout_log` and `planned_sessions` rows, then
   the `users` row.
+
+## Languages
+
+The bot speaks **Thai (default) and English**, chosen by the user as the first
+onboarding step and stored in `users.lang`.
+
+- All user-facing copy lives in `_shared/i18n.ts`: a `{ th, en }` dictionary
+  keyed by message-id, resolved with `t(key, lang, params?)`. Lookup falls back
+  requested-language → English → the key itself, and interpolates `{tokens}`.
+  Nothing user-facing is inlined in `telegram-webhook` or `workout-reminder`.
+- The AI planner receives the user's `language` and writes the per-exercise
+  `target` / `note` coaching text in it, while **exercise `name`/`pattern` stay
+  English** so they keep matching `exercise_library` (the in-code safety filter
+  and validation are unaffected).
 
 ## Tables (already exist in Supabase — not recreated here)
 

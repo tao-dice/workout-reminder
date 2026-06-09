@@ -31,6 +31,7 @@ const blankUser: User = {
   anchor_start: null,
   onboarding_state: STATES.AWAITING_CONSENT,
   preferred_hour_utc: null,
+  lang: "en",
   reminder_hour: null,
   reminder_minute: null,
   timezone: "Asia/Bangkok",
@@ -40,12 +41,37 @@ const blankUser: User = {
 };
 
 describe("startOnboarding", () => {
-  it("opens at the consent step with a disclaimer", () => {
+  it("opens at the language step", () => {
     const r = startOnboarding();
-    expect(r.nextState).toBe(STATES.AWAITING_CONSENT);
+    expect(r.nextState).toBe(STATES.AWAITING_LANG);
     expect(r.updates.is_active).toBe(false);
-    expect(r.reply.toLowerCase()).toContain("18");
     expect(r.keyboard).toBeDefined();
+    // The prompt is bilingual so either-language users understand it.
+    expect(r.reply).toContain("ภาษา");
+    expect(r.reply.toLowerCase()).toContain("language");
+  });
+});
+
+describe("language selection", () => {
+  it("rejects anything but a language button and stays put", () => {
+    const r = handleOnboarding(STATES.AWAITING_LANG, "hello", blankUser, ctx);
+    expect(r.error).toBe(true);
+    expect(r.nextState).toBe(STATES.AWAITING_LANG);
+  });
+
+  it("stores English and moves to consent in English", () => {
+    const r = handleOnboarding(STATES.AWAITING_LANG, "lang:en", blankUser, ctx);
+    expect(r.updates.lang).toBe("en");
+    expect(r.nextState).toBe(STATES.AWAITING_CONSENT);
+    expect(r.reply.toLowerCase()).toContain("18");
+  });
+
+  it("stores Thai and moves to consent in Thai", () => {
+    const r = handleOnboarding(STATES.AWAITING_LANG, "lang:th", blankUser, ctx);
+    expect(r.updates.lang).toBe("th");
+    expect(r.nextState).toBe(STATES.AWAITING_CONSENT);
+    expect(r.reply).toContain("18");
+    expect(r.reply).toContain("บอท"); // rendered in Thai
   });
 });
 
@@ -162,6 +188,7 @@ describe("full happy path", () => {
   it("walks consent -> done", () => {
     let user = { ...blankUser };
     const steps: [string, string][] = [
+      [STATES.AWAITING_LANG, "lang:en"],
       [STATES.AWAITING_CONSENT, "consent:agree"],
       [STATES.AWAITING_NAME, "Alex"],
       [STATES.AWAITING_SEX, "sex:female"],

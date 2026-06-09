@@ -2,14 +2,19 @@
 // writes, Telegram sends); this module owns the flow, validation, and the reply
 // text/keyboards for each step. Driven by users.onboarding_state.
 //
-// Flow: /start -> consent (18+) -> name -> sex -> age -> height -> weight ->
-//       experience -> goal -> days_per_week -> limitations -> reminder_time ->
-//       confirm -> (generate first week + activate).
+// Every user-facing string comes from i18n.ts via t(key, lang); nothing is
+// inlined here. The user's language is itself the first thing onboarding asks.
+//
+// Flow: /start -> language -> consent (18+) -> name -> sex -> age -> height ->
+//       weight -> experience -> goal -> days_per_week -> limitations ->
+//       reminder_time -> confirm -> (generate first week + activate).
 
 import { keyboard, keyboardGrid, type InlineKeyboard } from "./telegram.ts";
+import { type MessageKey, t, toLang } from "./i18n.ts";
 import type { Limitations, User } from "./types.ts";
 
 export const STATES = {
+  AWAITING_LANG: "awaiting_lang",
   AWAITING_CONSENT: "awaiting_consent",
   AWAITING_NAME: "awaiting_name",
   AWAITING_SEX: "awaiting_sex",
@@ -25,6 +30,7 @@ export const STATES = {
   DONE: "done",
 } as const;
 
+const LANGS = ["th", "en"];
 const SEXES = ["male", "female", "other"];
 const EXPERIENCE = ["beginner", "intermediate", "advanced"];
 const DAYS = [3, 4, 5];
@@ -48,57 +54,69 @@ export type OnboardingResult = {
   error?: boolean;
 };
 
-// ─── Keyboards ──────────────────────────────────────────────────────────────
+// ─── Keyboards (built per language) ─────────────────────────────────────────
 
-const consentKeyboard: InlineKeyboard = keyboard([
-  { text: "I agree (18+)", callback_data: "consent:agree" },
+// The language picker is shown before a language is chosen, so its labels are
+// fixed (each in its own script) rather than localized.
+const langKeyboard: InlineKeyboard = keyboard([
+  { text: t("btn.langTh", "th"), callback_data: "lang:th" },
+  { text: t("btn.langEn", "en"), callback_data: "lang:en" },
 ]);
 
-const sexKeyboard: InlineKeyboard = keyboardGrid(
-  SEXES.map((s) => ({ text: cap(s), callback_data: `sex:${s}` })),
-  3,
-);
+function consentKeyboard(lang: string): InlineKeyboard {
+  return keyboard([{ text: t("btn.consentAgree", lang), callback_data: "consent:agree" }]);
+}
 
-const experienceKeyboard: InlineKeyboard = keyboard(
-  EXPERIENCE.map((e) => ({ text: cap(e), callback_data: `exp:${e}` })),
-);
+function sexKeyboard(lang: string): InlineKeyboard {
+  return keyboardGrid(
+    SEXES.map((s) => ({ text: t(`value.sex.${s}` as MessageKey, lang), callback_data: `sex:${s}` })),
+    3,
+  );
+}
 
-const daysKeyboard: InlineKeyboard = keyboardGrid(
-  DAYS.map((d) => ({ text: `${d} days`, callback_data: `days:${d}` })),
-  3,
-);
+function experienceKeyboard(lang: string): InlineKeyboard {
+  return keyboard(
+    EXPERIENCE.map((e) => ({ text: t(`value.exp.${e}` as MessageKey, lang), callback_data: `exp:${e}` })),
+  );
+}
 
-const limitationsKeyboard: InlineKeyboard = keyboardGrid(
-  LIMITATION_AREAS.map((a) => ({ text: cap(a.replace("_", " ")), callback_data: `lim:${a}` })),
-  2,
-);
+function daysKeyboard(lang: string): InlineKeyboard {
+  return keyboardGrid(
+    DAYS.map((d) => ({ text: t("btn.days", lang, { d }), callback_data: `days:${d}` })),
+    3,
+  );
+}
+
+function limitationsKeyboard(lang: string): InlineKeyboard {
+  return keyboardGrid(
+    LIMITATION_AREAS.map((a) => ({ text: t(`value.lim.${a}` as MessageKey, lang), callback_data: `lim:${a}` })),
+    2,
+  );
+}
 
 const reminderTimeKeyboard: InlineKeyboard = keyboardGrid(
-  QUICK_TIMES.map((t) => ({ text: t, callback_data: `time:${t}` })),
+  QUICK_TIMES.map((time) => ({ text: time, callback_data: `time:${time}` })),
   3,
 );
 
-const confirmKeyboard: InlineKeyboard = keyboard([
-  { text: "✅ Confirm & build my week", callback_data: "confirm:yes" },
-]);
+function confirmKeyboard(lang: string): InlineKeyboard {
+  return keyboard([{ text: t("btn.confirm", lang), callback_data: "confirm:yes" }]);
+}
 
+// Goal labels come from goal_templates (DB-authored), so they're used as-is.
 function goalKeyboard(goals: OnboardingCtx["goals"]): InlineKeyboard {
   return keyboard(goals.map((g) => ({ text: g.label, callback_data: `goal:${g.key}` })));
 }
 
 // ─── Entry point ────────────────────────────────────────────────────────────
 
-/** The /start reply: disclaimer + consent button. Sets state to awaiting_consent. */
+/** The /start reply: pick a language. Sets state to awaiting_lang. */
 export function startOnboarding(): OnboardingResult {
   return {
-    updates: { onboarding_state: STATES.AWAITING_CONSENT, is_active: false },
-    nextState: STATES.AWAITING_CONSENT,
-    reply:
-      "👋 Welcome to your personal training planner.\n\n" +
-      "This bot gives general fitness guidance, not medical advice. By continuing " +
-      "you confirm you are 18 or older and train at your own risk. Stop and see a " +
-      "professional for any pain or injury.\n\nTap below to agree and begin.",
-    keyboard: consentKeyboard,
+    updates: { onboarding_state: STATES.AWAITING_LANG, is_active: false },
+    nextState: STATES.AWAITING_LANG,
+    reply: t("onb.langPrompt"),
+    keyboard: langKeyboard,
   };
 }
 
@@ -111,86 +129,99 @@ export function handleOnboarding(
   ctx: OnboardingCtx,
 ): OnboardingResult {
   const input = rawInput.trim();
+  const lang = toLang(user.lang); // language for messages in the *current* step
 
   switch (state) {
+    case STATES.AWAITING_LANG: {
+      const chosen = pick(input, "lang:", LANGS);
+      if (!chosen) return reject(t("onb.langPrompt"), state, langKeyboard);
+      // From here on, speak the chosen language.
+      return {
+        updates: { lang: chosen, onboarding_state: STATES.AWAITING_CONSENT },
+        nextState: STATES.AWAITING_CONSENT,
+        reply: t("onb.consent", chosen),
+        keyboard: consentKeyboard(chosen),
+      };
+    }
+
     case STATES.AWAITING_CONSENT: {
       if (input !== "consent:agree") {
-        return reject("Tap “I agree (18+)” to continue.", state, consentKeyboard);
+        return reject(t("err.consent", lang), state, consentKeyboard(lang));
       }
       return {
         updates: { consent_at: ISO_NOW_PLACEHOLDER, onboarding_state: STATES.AWAITING_NAME },
         nextState: STATES.AWAITING_NAME,
-        reply: "Great. What should I call you? (your first name)",
+        reply: t("onb.askName", lang),
       };
     }
 
     case STATES.AWAITING_NAME: {
       const name = input.slice(0, 80);
       if (name.length < 1 || input.startsWith("/")) {
-        return reject("Please send your name as a short text message.", state);
+        return reject(t("err.name", lang), state);
       }
       return {
         updates: { name, onboarding_state: STATES.AWAITING_SEX },
         nextState: STATES.AWAITING_SEX,
-        reply: `Thanks, ${name}. What's your sex? (used for nothing in the training — goal and limitations drive the plan)`,
-        keyboard: sexKeyboard,
+        reply: t("onb.askSex", lang, { name }),
+        keyboard: sexKeyboard(lang),
       };
     }
 
     case STATES.AWAITING_SEX: {
       const sex = pick(input, "sex:", SEXES);
-      if (!sex) return reject("Please tap one of the options.", state, sexKeyboard);
+      if (!sex) return reject(t("err.pickOption", lang), state, sexKeyboard(lang));
       return {
         updates: { sex, onboarding_state: STATES.AWAITING_AGE },
         nextState: STATES.AWAITING_AGE,
-        reply: "How old are you? (years)",
+        reply: t("onb.askAge", lang),
       };
     }
 
     case STATES.AWAITING_AGE: {
       const age = toInt(input);
       if (age === null || age < 13 || age > 100) {
-        return reject("Please send your age as a number between 13 and 100.", state);
+        return reject(t("err.age", lang), state);
       }
       return {
         updates: { age, onboarding_state: STATES.AWAITING_HEIGHT },
         nextState: STATES.AWAITING_HEIGHT,
-        reply: "Your height in centimetres? (e.g. 170)",
+        reply: t("onb.askHeight", lang),
       };
     }
 
     case STATES.AWAITING_HEIGHT: {
       const height = toInt(input);
       if (height === null || height < 100 || height > 250) {
-        return reject("Please send your height in cm (100–250).", state);
+        return reject(t("err.height", lang), state);
       }
       return {
         updates: { height_cm: height, onboarding_state: STATES.AWAITING_WEIGHT },
         nextState: STATES.AWAITING_WEIGHT,
-        reply: "Your weight in kilograms? (e.g. 65)",
+        reply: t("onb.askWeight", lang),
       };
     }
 
     case STATES.AWAITING_WEIGHT: {
       const weight = toNumber(input);
       if (weight === null || weight < 30 || weight > 300) {
-        return reject("Please send your weight in kg (30–300).", state);
+        return reject(t("err.weight", lang), state);
       }
       return {
         updates: { weight_kg: weight, onboarding_state: STATES.AWAITING_EXPERIENCE },
         nextState: STATES.AWAITING_EXPERIENCE,
-        reply: "How would you describe your training experience?",
-        keyboard: experienceKeyboard,
+        reply: t("onb.askExperience", lang),
+        keyboard: experienceKeyboard(lang),
       };
     }
 
     case STATES.AWAITING_EXPERIENCE: {
       const experience = pick(input, "exp:", EXPERIENCE);
-      if (!experience) return reject("Please tap one of the options.", state, experienceKeyboard);
+      if (!experience) return reject(t("err.pickOption", lang), state, experienceKeyboard(lang));
       return {
         updates: { experience, onboarding_state: STATES.AWAITING_GOAL },
         nextState: STATES.AWAITING_GOAL,
-        reply: "What's your main goal?",
+        reply: t("onb.askGoal", lang),
         keyboard: goalKeyboard(ctx.goals),
       };
     }
@@ -198,25 +229,23 @@ export function handleOnboarding(
     case STATES.AWAITING_GOAL: {
       const goalKeys = ctx.goals.map((g) => g.key);
       const goal = pick(input, "goal:", goalKeys);
-      if (!goal) return reject("Please tap one of the goals.", state, goalKeyboard(ctx.goals));
+      if (!goal) return reject(t("err.goal", lang), state, goalKeyboard(ctx.goals));
       return {
         updates: { goal, onboarding_state: STATES.AWAITING_DAYS },
         nextState: STATES.AWAITING_DAYS,
-        reply: "How many days per week do you want to train?",
-        keyboard: daysKeyboard,
+        reply: t("onb.askDays", lang),
+        keyboard: daysKeyboard(lang),
       };
     }
 
     case STATES.AWAITING_DAYS: {
       const days = pick(input, "days:", DAYS.map(String));
-      if (!days) return reject("Please tap 3, 4, or 5 days.", state, daysKeyboard);
+      if (!days) return reject(t("err.days", lang), state, daysKeyboard(lang));
       return {
         updates: { days_per_week: Number(days), onboarding_state: STATES.AWAITING_LIMITATIONS },
         nextState: STATES.AWAITING_LIMITATIONS,
-        reply:
-          "Any injuries or areas to avoid? Tap one below, or type them " +
-          "(e.g. “neck, knee”). Tap None if you have none.",
-        keyboard: limitationsKeyboard,
+        reply: t("onb.askLimitations", lang),
+        keyboard: limitationsKeyboard(lang),
       };
     }
 
@@ -229,9 +258,7 @@ export function handleOnboarding(
           onboarding_state: STATES.AWAITING_REMINDER_TIME,
         },
         nextState: STATES.AWAITING_REMINDER_TIME,
-        reply:
-          "When should I send your daily reminder? Tap a time below, or type one " +
-          "as HH:MM in 24-hour format (e.g. 07:30).",
+        reply: t("onb.askReminder", lang),
         keyboard: reminderTimeKeyboard,
       };
     }
@@ -239,11 +266,7 @@ export function handleOnboarding(
     case STATES.AWAITING_REMINDER_TIME: {
       const time = parseTime(input);
       if (!time) {
-        return reject(
-          "Please send a time as HH:MM in 24-hour format (e.g. 07:30 or 18:00), or tap a quick option.",
-          state,
-          reminderTimeKeyboard,
-        );
+        return reject(t("err.reminder", lang), state, reminderTimeKeyboard);
       }
       const merged = { ...user, reminder_hour: time.hour, reminder_minute: time.minute };
       return {
@@ -253,28 +276,26 @@ export function handleOnboarding(
           onboarding_state: STATES.AWAITING_CONFIRM,
         },
         nextState: STATES.AWAITING_CONFIRM,
-        reply: confirmSummary(merged),
-        keyboard: confirmKeyboard,
+        reply: confirmSummary(merged, lang),
+        keyboard: confirmKeyboard(lang),
       };
     }
 
     case STATES.AWAITING_CONFIRM: {
       if (input !== "confirm:yes") {
-        return reject("Tap “Confirm & build my week” to finish.", state, confirmKeyboard);
+        return reject(t("err.confirm", lang), state, confirmKeyboard(lang));
       }
       return {
         updates: { onboarding_state: STATES.DONE, is_active: true },
         nextState: STATES.DONE,
-        reply:
-          "🎉 You're all set! Building your first week now — I'll send your daily " +
-          `session at ${formatTime(user.reminder_hour, user.reminder_minute)}.`,
+        reply: t("onb.done", lang, { time: formatTime(user.reminder_hour, user.reminder_minute) }),
         done: true,
       };
     }
 
     default:
       // Unknown / completed state: nudge to restart.
-      return reject("Send /start to set up your plan.", state);
+      return reject(t("err.restart", lang), state);
   }
 }
 
@@ -333,25 +354,29 @@ function parseLimitations(input: string): { limitations: Limitations; maxNeck: n
   return { limitations, maxNeck };
 }
 
-function confirmSummary(u: User): string {
-  const areas = Object.keys(u.limitations ?? {}).filter((k) => k !== "exclude_equipment");
-  return (
-    "Here's your profile:\n" +
-    `• Name: ${u.name ?? "—"}\n` +
-    `• Sex: ${u.sex ?? "—"}\n` +
-    `• Age: ${u.age ?? "—"}\n` +
-    `• Height: ${u.height_cm ?? "—"} cm\n` +
-    `• Weight: ${u.weight_kg ?? "—"} kg\n` +
-    `• Experience: ${u.experience ?? "—"}\n` +
-    `• Goal: ${u.goal ?? "—"}\n` +
-    `• Days/week: ${u.days_per_week ?? "—"}\n` +
-    `• Avoid: ${areas.length ? areas.join(", ") : "none"}\n` +
-    `${u.max_neck_load === 1 ? "• Neck-safe movements only\n" : ""}` +
-    `• Daily reminder: ${formatTime(u.reminder_hour, u.reminder_minute)} (${u.timezone ?? "Asia/Bangkok"})\n` +
-    "\nTap confirm to build your first week."
-  );
+/** Translate a stored enum value (sex/limitation area), falling back to the raw value. */
+function localizeValue(prefix: string, value: string, lang: string): string {
+  const key = `${prefix}.${value}` as MessageKey;
+  const translated = t(key, lang);
+  return translated === key ? value : translated;
 }
 
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
+function confirmSummary(u: User, lang: string): string {
+  const areas = Object.keys(u.limitations ?? {}).filter((k) => k !== "exclude_equipment");
+  return t("onb.confirmSummary", lang, {
+    name: u.name ?? "—",
+    sex: u.sex ? localizeValue("value.sex", u.sex, lang) : "—",
+    age: u.age ?? "—",
+    height: u.height_cm ?? "—",
+    weight: u.weight_kg ?? "—",
+    experience: u.experience ? localizeValue("value.exp", u.experience, lang) : "—",
+    goal: u.goal ?? "—",
+    days: u.days_per_week ?? "—",
+    avoid: areas.length
+      ? areas.map((a) => localizeValue("value.lim", a, lang)).join(", ")
+      : t("onb.avoidNone", lang),
+    neck: u.max_neck_load === 1 ? t("onb.confirmNeckSafe", lang) + "\n" : "",
+    reminder: formatTime(u.reminder_hour, u.reminder_minute),
+    tz: u.timezone ?? "Asia/Bangkok",
+  });
 }

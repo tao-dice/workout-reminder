@@ -13,7 +13,7 @@
 //      Monday. No row → rest day / no plan → stay quiet (and don't stamp).
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { requireEnv } from "../_shared/env.ts";
-import { FEEDBACK_KEYBOARD, sendMessage } from "../_shared/telegram.ts";
+import { feedbackKeyboard, sendMessage } from "../_shared/telegram.ts";
 import { formatPlannedSession } from "../_shared/planner.ts";
 import { fromISODate, isoDayOfWeek, localWallClock, mondayOf, toISODate } from "../_shared/dates.ts";
 import type { PlannedExercise, User } from "../_shared/types.ts";
@@ -107,8 +107,8 @@ async function remindUser(
       return { user_id: uid, status: "rest" };
     }
 
-    const text = formatPlannedSession(todays.focus, todays.block_week, todays.exercises ?? []);
-    await sendMessage(token, user.chat_id, text, FEEDBACK_KEYBOARD);
+    const text = formatPlannedSession(todays.focus, todays.block_week, todays.exercises ?? [], user.lang);
+    await sendMessage(token, user.chat_id, text, feedbackKeyboard(user.lang));
     await insertLog(supabase, uid, localDate, todays.id);
     await stampReminded(supabase, uid, localDate);
     return { user_id: uid, status: "sent" };

@@ -15,6 +15,7 @@ import {
   STATES,
 } from "../_shared/onboarding.ts";
 import { answerCallbackQuery, feedbackToLog, sendMessage } from "../_shared/telegram.ts";
+import { t } from "../_shared/i18n.ts";
 import type { GoalTemplate, User } from "../_shared/types.ts";
 import { localWallClock, toISODate } from "../_shared/dates.ts";
 
@@ -97,7 +98,7 @@ async function driveOnboarding(
 ): Promise<void> {
   const user = await loadUser(supabase, userId);
   if (!user || !user.onboarding_state || user.onboarding_state === STATES.DONE) {
-    await sendMessage(token, chatId, "Send /start to set up or rebuild your plan.");
+    await sendMessage(token, chatId, t("wh.restart", user?.lang));
     return;
   }
 
@@ -169,6 +170,7 @@ async function recordFeedback(
   const patch = feedbackToLog(data);
   if (!patch) return;
 
+  const lang = await loadLang(supabase, userId);
   const today = toISODate(new Date());
   // Update today's row if the reminder already created one; otherwise insert.
   const { data: existing, error: selErr } = await supabase
@@ -189,10 +191,7 @@ async function recordFeedback(
     if (error) throw new Error(`workout_log insert failed: ${error.message}`);
   }
 
-  const ack =
-    data === "fb:neck_tight"
-      ? "Noted — I'll ease off neck load and lower the volume in your next plan. 🩺"
-      : "Logged. Nice work. 💪";
+  const ack = data === "fb:neck_tight" ? t("wh.feedbackNeck", lang) : t("wh.feedbackLogged", lang);
   await sendMessage(token, chatId, ack);
 }
 
@@ -204,12 +203,14 @@ async function deleteUser(
   userId: number,
   chatId: number,
 ): Promise<void> {
+  // Read the language before the row is gone, so the goodbye is in their language.
+  const lang = await loadLang(supabase, userId);
   // Delete dependent rows first in case FK cascade isn't configured.
   await supabase.from("workout_log").delete().eq("user_id", userId);
   await supabase.from("planned_sessions").delete().eq("user_id", userId);
   const { error } = await supabase.from("users").delete().eq("telegram_user_id", userId);
   if (error) throw new Error(`users delete failed: ${error.message}`);
-  await sendMessage(token, chatId, "All your data has been deleted. Send /start any time to begin again.");
+  await sendMessage(token, chatId, t("wh.deleted", lang));
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -222,6 +223,16 @@ async function loadUser(supabase: SupabaseClient, userId: number): Promise<User 
     .maybeSingle();
   if (error) throw new Error(`users query failed: ${error.message}`);
   return (data as User) ?? null;
+}
+
+/** Just the user's language (best-effort) — used for one-off acks without a full load. */
+async function loadLang(supabase: SupabaseClient, userId: number): Promise<string | null> {
+  const { data } = await supabase
+    .from("users")
+    .select("lang")
+    .eq("telegram_user_id", userId)
+    .maybeSingle();
+  return (data?.lang as string) ?? null;
 }
 
 async function onboardingCtx(supabase: SupabaseClient): Promise<OnboardingCtx> {

@@ -8,6 +8,7 @@
 //      "neck_load <= max_neck_load" is structurally guaranteed in the output.
 
 import { blockWeekFor, fromISODate, nextWeekStart, toISODate } from "./dates.ts";
+import { t } from "./i18n.ts";
 import type {
   ExerciseLibraryRow,
   GoalConfig,
@@ -26,7 +27,8 @@ import type {
 export const PLANNER_SYSTEM_PROMPT = `You plan one week of training for a single client. Output STRICT JSON only.
 Hard rules: use ONLY exercises from the provided \`pool\`; fill each session's slots with the given \`patterns\`; apply the goal template's rep_range / rir and the current block_week's progression; respect the goal's emphasis. Do NOT give absolute weights for an exercise with no logged history — give a rep/RIR target.
 Follow the goal template's \`planner_notes\` (e.g. for fat-loss: never output calorie targets, deficits, macros, or weight numbers — training only).
-Adapt from the log summary: if the last comparable session was \`hard\` or neck was \`tight\`/\`flare\`, reduce load/volume and prefer lower neck_load / easier variants; if \`easy\` and neck \`fine\`, progress within range. Rotate choices vs the previous block. JSON: { "sessions": [ { "day_of_week": 1, "focus": "...", "exercises": [ { "name", "pattern", "sets", "reps", "target", "note" } ] } ] }`;
+Adapt from the log summary: if the last comparable session was \`hard\` or neck was \`tight\`/\`flare\`, reduce load/volume and prefer lower neck_load / easier variants; if \`easy\` and neck \`fine\`, progress within range. Rotate choices vs the previous block.
+Language: the input includes a \`language\` code ('th' = Thai, 'en' = English). Write the human-readable coaching text — the \`target\` and \`note\` fields — in that language. Keep every \`name\` and \`pattern\` EXACTLY as given in the pool (English) so they match the exercise library, and keep \`focus\` exactly as given in the split. JSON: { "sessions": [ { "day_of_week": 1, "focus": "...", "exercises": [ { "name", "pattern", "sets", "reps", "target", "note" } ] } ] }`;
 
 // ─── Scheduling ─────────────────────────────────────────────────────────────
 
@@ -304,6 +306,7 @@ export function buildPlannerUserContent(args: {
   // Sex is deliberately omitted from the training inputs — goal + limitations
   // drive the plan, not sex.
   const payload = {
+    language: user.lang ?? "th",
     profile: {
       experience: user.experience,
       goal: user.goal,
@@ -333,18 +336,21 @@ export function trainingDays(daysPerWeek: number): number[] {
   return Array.from({ length: daysPerWeek }, (_, i) => i + 1);
 }
 
-/** Render one planned session as concise, mobile-friendly Telegram text. */
+/** Render one planned session as concise, mobile-friendly Telegram text in `lang`.
+ * Exercise names/targets/notes are plan data (already in the user's language from
+ * the planner); only the framing lines are localized here. */
 export function formatPlannedSession(
   focus: string,
   blockWeek: number,
   exercises: PlannedExercise[],
+  lang?: string | null,
 ): string {
-  const lines: string[] = [`🏋️ ${focus}`, `Week ${blockWeek} of the 4-week block`, ""];
+  const lines: string[] = [`🏋️ ${focus}`, t("rem.weekOf", lang, { n: blockWeek }), ""];
   for (const ex of exercises) {
     const scheme = ex.sets > 1 ? `${ex.sets} × ${ex.reps}` : ex.reps;
     const detail = ex.target ? ` — ${ex.target}` : ex.note ? ` (${ex.note})` : "";
     lines.push(`• ${ex.name} — ${scheme}${detail}`);
   }
-  lines.push("", "Tap a button below after your session.");
+  lines.push("", t("rem.tapButton", lang));
   return lines.join("\n");
 }

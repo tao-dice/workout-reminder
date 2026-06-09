@@ -31,6 +31,11 @@ export type User = {
   anchor_start: string | null; // YYYY-MM-DD
   onboarding_state: string | null;
   preferred_hour_utc: number | null;
+  // User-configurable daily reminder, stored as local wall-clock in `timezone`.
+  reminder_hour: number | null;
+  reminder_minute: number | null;
+  timezone: string | null; // IANA tz, default 'Asia/Bangkok'
+  last_reminded_on: string | null; // YYYY-MM-DD (local) of the last send; gates one/day
   is_active: boolean | null;
   consent_at: string | null;
   created_at?: string;

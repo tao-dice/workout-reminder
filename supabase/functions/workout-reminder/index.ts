@@ -1,18 +1,24 @@
-// Edge Function: workout-reminder. Invoked each morning by pg_cron. For every
-// active user it looks up today's planned session (planned_sessions, keyed by
-// this week's Monday + today's weekday), sends it with the inline feedback
-// keyboard, and writes a workout_log row (completed = null) so the reply can be
-// matched to it. Multi-user — no hardcoded chat id.
+// Edge Function: workout-reminder. A dispatcher invoked every 15 minutes by
+// pg_cron. For every active user it checks, in the user's own timezone, whether
+// their chosen reminder time has arrived and they haven't been reminded yet
+// today; if so and a planned session exists for today, it sends that session
+// with the inline feedback keyboard, writes a workout_log row (completed = null)
+// so the reply can be matched to it, and stamps last_reminded_on to prevent a
+// second send the same day. Multi-user — no hardcoded chat id.
 //
-// If a user has a plan this week but nothing for today, it's a rest day and we
-// stay quiet. If a user has NO plan at all this week (planning failed/missed),
-// they still get a safe deterministic fallback so they always get something.
+// Selection rule (per active user, evaluated against now() in their timezone):
+//   1. reminder_hour/minute are set, and local time >= that wall-clock time;
+//   2. last_reminded_on is null OR < the user's local date today;
+//   3. a planned_sessions row exists for today's weekday + this local week's
+//      Monday. No row → rest day / no plan → stay quiet (and don't stamp).
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { requireEnv } from "../_shared/env.ts";
 import { FEEDBACK_KEYBOARD, sendMessage } from "../_shared/telegram.ts";
 import { formatPlannedSession } from "../_shared/planner.ts";
-import { isoDayOfWeek, mondayOf, toISODate } from "../_shared/dates.ts";
+import { fromISODate, isoDayOfWeek, localWallClock, mondayOf, toISODate } from "../_shared/dates.ts";
 import type { PlannedExercise, User } from "../_shared/types.ts";
+
+const DEFAULT_TZ = "Asia/Bangkok";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -25,18 +31,6 @@ type PlannedRow = {
   exercises: PlannedExercise[];
 };
 
-// A neck-safe, equipment-light fallback for users with no plan this week.
-const FALLBACK_SESSION: { focus: string; exercises: PlannedExercise[] } = {
-  focus: "Full body (fallback)",
-  exercises: [
-    { name: "Bodyweight squat", pattern: "squat", sets: 3, reps: "12-15" },
-    { name: "Incline push-up", pattern: "horizontal_push", sets: 3, reps: "10-12" },
-    { name: "Glute bridge", pattern: "hip_extension", sets: 3, reps: "15" },
-    { name: "Band row", pattern: "horizontal_pull", sets: 3, reps: "12-15" },
-    { name: "Dead bug", pattern: "core", sets: 3, reps: "10 each" },
-  ],
-};
-
 Deno.serve(async () => {
   try {
     const token = requireEnv("TELEGRAM_BOT_TOKEN");
@@ -46,9 +40,6 @@ Deno.serve(async () => {
     );
 
     const now = new Date();
-    const weekStart = toISODate(mondayOf(now));
-    const today = toISODate(now);
-    const todayDow = isoDayOfWeek(now);
 
     const { data: users, error: usersErr } = await supabase
       .from("users")
@@ -58,10 +49,10 @@ Deno.serve(async () => {
 
     const results: { user_id: number; status: string }[] = [];
     for (const user of (users ?? []) as User[]) {
-      results.push(await remindUser(supabase, token, user, { weekStart, today, todayDow }));
+      results.push(await remindUser(supabase, token, user, now));
     }
 
-    return json({ ok: true, sent: results.filter((r) => r.status === "sent" || r.status === "fallback").length, results });
+    return json({ ok: true, sent: results.filter((r) => r.status === "sent").length, results });
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown error";
     console.error(message);
@@ -73,37 +64,54 @@ async function remindUser(
   supabase: SupabaseClient,
   token: string,
   user: User,
-  ctx: { weekStart: string; today: string; todayDow: number },
+  now: Date,
 ): Promise<{ user_id: number; status: string }> {
   const uid = user.telegram_user_id;
   try {
+    // (1) Needs a configured reminder time.
+    if (user.reminder_hour === null || user.reminder_minute === null) {
+      return { user_id: uid, status: "no_time" };
+    }
+
+    const tz = user.timezone ?? DEFAULT_TZ;
+    const { date: localDate, hour, minute } = localWallClock(now, tz);
+
+    // (1) Only after the user's chosen local wall-clock time.
+    if (hour * 60 + minute < user.reminder_hour * 60 + user.reminder_minute) {
+      return { user_id: uid, status: "too_early" };
+    }
+
+    // (2) At most one reminder per local day.
+    if (user.last_reminded_on && user.last_reminded_on >= localDate) {
+      return { user_id: uid, status: "already_sent" };
+    }
+
+    // (3) Must have a planned session for today (local weekday + local week start).
+    const localMidnight = fromISODate(localDate);
+    const weekStart = toISODate(mondayOf(localMidnight));
+    const todayDow = isoDayOfWeek(localMidnight);
+
     const { data: rows, error } = await supabase
       .from("planned_sessions")
       .select("id, day_of_week, block_week, focus, exercises")
       .eq("user_id", uid)
-      .eq("week_start", ctx.weekStart);
+      .eq("week_start", weekStart)
+      .eq("day_of_week", todayDow)
+      .limit(1);
     if (error) throw new Error(`planned_sessions query failed: ${error.message}`);
 
-    const week = (rows ?? []) as PlannedRow[];
-    const todays = week.find((r) => r.day_of_week === ctx.todayDow);
-
-    if (todays) {
-      const text = formatPlannedSession(todays.focus, todays.block_week, todays.exercises ?? []);
-      await sendMessage(token, user.chat_id, text, FEEDBACK_KEYBOARD);
-      await insertLog(supabase, uid, ctx.today, todays.id);
-      return { user_id: uid, status: "sent" };
-    }
-
-    if (week.length > 0) {
-      // Plan exists this week but not today → rest day. Stay quiet.
+    const todays = (rows ?? [])[0] as PlannedRow | undefined;
+    if (!todays) {
+      // Rest day / weekend / no plan today → stay quiet. Don't stamp, so a later
+      // change (e.g. plan arrives) can still send today.
       return { user_id: uid, status: "rest" };
     }
 
-    // No plan this week at all → safe fallback so they always get something.
-    const text = formatPlannedSession(FALLBACK_SESSION.focus, 1, FALLBACK_SESSION.exercises);
+    const text = formatPlannedSession(todays.focus, todays.block_week, todays.exercises ?? []);
     await sendMessage(token, user.chat_id, text, FEEDBACK_KEYBOARD);
-    await insertLog(supabase, uid, ctx.today, null);
-    return { user_id: uid, status: "fallback" };
+    await insertLog(supabase, uid, localDate, todays.id);
+    await stampReminded(supabase, uid, localDate);
+    return { user_id: uid, status: "sent" };
   } catch (err) {
     console.error(`remindUser ${uid}: ${err instanceof Error ? err.message : "error"}`);
     return { user_id: uid, status: "error" };
@@ -120,4 +128,17 @@ async function insertLog(
     .from("workout_log")
     .insert({ user_id: userId, session_date: sessionDate, planned_id: plannedId, completed: null });
   if (error) throw new Error(`workout_log insert failed: ${error.message}`);
+}
+
+/** Record the local date of this send so the user isn't reminded again today. */
+async function stampReminded(
+  supabase: SupabaseClient,
+  userId: number,
+  localDate: string,
+): Promise<void> {
+  const { error } = await supabase
+    .from("users")
+    .update({ last_reminded_on: localDate })
+    .eq("telegram_user_id", userId);
+  if (error) throw new Error(`users last_reminded_on update failed: ${error.message}`);
 }

@@ -18,7 +18,7 @@ neck issue is **never** served a neck-loading movement.
 |----------|---------|--------------|
 | `weekly-planner` | `pg_cron`, Sunday 18:00 UTC | For each active user: builds next week from their goal/split + safe exercise pool, validates the model's output in code, upserts `planned_sessions`. |
 | `telegram-webhook` | Telegram updates (no JWT) | Onboarding state machine, daily-message feedback buttons, `/deleteme`. |
-| `workout-reminder` | `pg_cron`, weekday mornings | Sends each active user today's planned session with feedback buttons; logs to `workout_log`. |
+| `workout-reminder` | `pg_cron`, every 15 min | Dispatcher: for each active user, if their chosen reminder time has arrived in their timezone and they haven't been reminded today, sends today's planned session with feedback buttons, logs to `workout_log`, and stamps `last_reminded_on`. |
 | `workout-webhook` | Telegram updates (no JWT) | **Legacy v1** single-recipient "reply done" handler. Untouched. |
 
 Shared, unit-tested logic lives in `supabase/functions/_shared/`:
@@ -56,10 +56,16 @@ The block week cycles 1 → 2 → 3 → 4 → 1 … per user from their `anchor_
 
 > consent (must tap **I agree (18+)**, stores `consent_at`) → name → sex → age →
 > height → weight → experience → goal → days/week → injuries/areas to avoid →
-> confirm → first week generated, `is_active = true`.
+> reminder time → confirm → first week generated, `is_active = true`.
 
 - Inputs are validated and re-asked on bad values.
 - Choosing **neck** (button or free text) sets `max_neck_load = 1`.
+- **Reminder time** offers quick buttons (06:00 / 07:00 / 08:00 / 18:00 / 20:00)
+  and accepts a typed `HH:MM` (24-hour); it's stored as `reminder_hour` /
+  `reminder_minute` (local wall-clock in the user's `timezone`, default
+  `Asia/Bangkok`). At the end of onboarding, if that time has already passed
+  locally today, `last_reminded_on` is set to today so the dispatcher starts
+  tomorrow; otherwise it stays null and today's reminder still fires.
 - Sex is collected but **never branches the training logic** — goal +
   limitations do.
 - The daily message carries an inline keyboard (`Done` / `Hard` / `Just right` /
@@ -120,9 +126,12 @@ curl "https://api.telegram.org/bot<token>/setWebhook?url=https://<project-ref>.s
 
 ### Schedules (pg_cron)
 
-The reminder job already exists (`0 1 * * 1-5` = 08:00 Asia/Bangkok weekdays).
-Schedule the planner for Sunday evening UTC if it isn't already (reads the
-function URL + an invoke key from Vault, same pattern as the reminder):
+The reminder job runs every 15 minutes (`*/15 * * * *`, job
+`workout-reminder-dispatch` — see the `20260609…` migration, which replaces the
+old fixed-time `0 1 * * 1-5` weekday job). The Edge Function itself decides, per
+user and in each user's timezone, whether to send. Schedule the planner for
+Sunday evening UTC if it isn't already (reads the function URL + an invoke key
+from Vault, same pattern as the reminder):
 
 ```sql
 select cron.schedule(

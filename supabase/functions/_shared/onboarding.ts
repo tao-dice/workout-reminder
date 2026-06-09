@@ -3,8 +3,8 @@
 // text/keyboards for each step. Driven by users.onboarding_state.
 //
 // Flow: /start -> consent (18+) -> name -> sex -> age -> height -> weight ->
-//       experience -> goal -> days_per_week -> limitations -> confirm ->
-//       (generate first week + activate).
+//       experience -> goal -> days_per_week -> limitations -> reminder_time ->
+//       confirm -> (generate first week + activate).
 
 import { keyboard, keyboardGrid, type InlineKeyboard } from "./telegram.ts";
 import type { Limitations, User } from "./types.ts";
@@ -20,6 +20,7 @@ export const STATES = {
   AWAITING_GOAL: "awaiting_goal",
   AWAITING_DAYS: "awaiting_days",
   AWAITING_LIMITATIONS: "awaiting_limitations",
+  AWAITING_REMINDER_TIME: "awaiting_reminder_time",
   AWAITING_CONFIRM: "awaiting_confirm",
   DONE: "done",
 } as const;
@@ -29,6 +30,7 @@ const EXPERIENCE = ["beginner", "intermediate", "advanced"];
 const DAYS = [3, 4, 5];
 const LIMITATION_AREAS = ["none", "neck", "knee", "lower_back", "shoulder", "wrist"];
 const NO_NECK_RESTRICTION = 5; // max_neck_load when neck isn't flagged (>= any library neck_load)
+const QUICK_TIMES = ["06:00", "07:00", "08:00", "18:00", "20:00"]; // reminder shortcuts
 
 export type OnboardingCtx = {
   // Available goals, from goal_templates. Used to render buttons + validate.
@@ -69,6 +71,11 @@ const daysKeyboard: InlineKeyboard = keyboardGrid(
 const limitationsKeyboard: InlineKeyboard = keyboardGrid(
   LIMITATION_AREAS.map((a) => ({ text: cap(a.replace("_", " ")), callback_data: `lim:${a}` })),
   2,
+);
+
+const reminderTimeKeyboard: InlineKeyboard = keyboardGrid(
+  QUICK_TIMES.map((t) => ({ text: t, callback_data: `time:${t}` })),
+  3,
 );
 
 const confirmKeyboard: InlineKeyboard = keyboard([
@@ -215,11 +222,34 @@ export function handleOnboarding(
 
     case STATES.AWAITING_LIMITATIONS: {
       const { limitations, maxNeck } = parseLimitations(input);
-      const merged = { ...user, limitations, max_neck_load: maxNeck };
       return {
         updates: {
           limitations,
           max_neck_load: maxNeck,
+          onboarding_state: STATES.AWAITING_REMINDER_TIME,
+        },
+        nextState: STATES.AWAITING_REMINDER_TIME,
+        reply:
+          "When should I send your daily reminder? Tap a time below, or type one " +
+          "as HH:MM in 24-hour format (e.g. 07:30).",
+        keyboard: reminderTimeKeyboard,
+      };
+    }
+
+    case STATES.AWAITING_REMINDER_TIME: {
+      const time = parseTime(input);
+      if (!time) {
+        return reject(
+          "Please send a time as HH:MM in 24-hour format (e.g. 07:30 or 18:00), or tap a quick option.",
+          state,
+          reminderTimeKeyboard,
+        );
+      }
+      const merged = { ...user, reminder_hour: time.hour, reminder_minute: time.minute };
+      return {
+        updates: {
+          reminder_hour: time.hour,
+          reminder_minute: time.minute,
           onboarding_state: STATES.AWAITING_CONFIRM,
         },
         nextState: STATES.AWAITING_CONFIRM,
@@ -235,7 +265,9 @@ export function handleOnboarding(
       return {
         updates: { onboarding_state: STATES.DONE, is_active: true },
         nextState: STATES.DONE,
-        reply: "🎉 You're all set! Building your first week now — your daily reminders start tomorrow.",
+        reply:
+          "🎉 You're all set! Building your first week now — I'll send your daily " +
+          `session at ${formatTime(user.reminder_hour, user.reminder_minute)}.`,
         done: true,
       };
     }
@@ -259,6 +291,23 @@ function reject(message: string, state: string, kb?: InlineKeyboard): Onboarding
 function pick(input: string, prefix: string, allowed: string[]): string | null {
   const value = input.startsWith(prefix) ? input.slice(prefix.length) : input.toLowerCase();
   return allowed.includes(value) ? value : null;
+}
+
+/** Parse a reminder time from a "time:HH:MM" button or a typed "HH:MM" (24-hour). */
+function parseTime(input: string): { hour: number; minute: number } | null {
+  const raw = (input.startsWith("time:") ? input.slice(5) : input).trim();
+  const m = /^(\d{1,2}):(\d{2})$/.exec(raw);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
+/** Render an hour/minute pair as zero-padded HH:MM, or "—" when unset. */
+function formatTime(hour: number | null, minute: number | null): string {
+  if (hour === null || minute === null) return "—";
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
 function toInt(input: string): number | null {
@@ -298,6 +347,7 @@ function confirmSummary(u: User): string {
     `• Days/week: ${u.days_per_week ?? "—"}\n` +
     `• Avoid: ${areas.length ? areas.join(", ") : "none"}\n` +
     `${u.max_neck_load === 1 ? "• Neck-safe movements only\n" : ""}` +
+    `• Daily reminder: ${formatTime(u.reminder_hour, u.reminder_minute)} (${u.timezone ?? "Asia/Bangkok"})\n` +
     "\nTap confirm to build your first week."
   );
 }

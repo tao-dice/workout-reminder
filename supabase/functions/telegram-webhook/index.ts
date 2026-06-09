@@ -16,7 +16,7 @@ import {
 } from "../_shared/onboarding.ts";
 import { answerCallbackQuery, feedbackToLog, sendMessage } from "../_shared/telegram.ts";
 import type { GoalTemplate, User } from "../_shared/types.ts";
-import { toISODate } from "../_shared/dates.ts";
+import { localWallClock, toISODate } from "../_shared/dates.ts";
 
 Deno.serve(async (req) => {
   try {
@@ -111,6 +111,20 @@ async function driveOnboarding(
   // Persist updates, substituting the consent-timestamp sentinel for a real time.
   const updates = { ...result.updates };
   if (updates.consent_at === ISO_NOW_PLACEHOLDER) updates.consent_at = new Date().toISOString();
+
+  if (result.done) {
+    // Decide whether today's reminder window has already passed in the user's
+    // local timezone (reminder_hour/minute were saved on the previous step, so
+    // they're on the loaded `user`). If passed, stamp last_reminded_on = today
+    // so the dispatcher skips today and starts tomorrow; otherwise leave it null
+    // so the dispatcher still sends today once the time arrives.
+    const tz = user.timezone ?? "Asia/Bangkok";
+    const { date: localDate, hour, minute } = localWallClock(new Date(), tz);
+    const chosenMin = (user.reminder_hour ?? 0) * 60 + (user.reminder_minute ?? 0);
+    const nowMin = hour * 60 + minute;
+    updates.last_reminded_on = nowMin >= chosenMin ? localDate : null;
+  }
+
   const { error } = await supabase
     .from("users")
     .update(updates)

@@ -52,3 +52,31 @@ export function blockWeekFor(anchor: Date, date: Date): number {
   const weeks = fullWeeksSince(anchor, date);
   return (((weeks % 4) + 4) % 4) + 1;
 }
+
+/**
+ * Wall-clock parts for an instant in an IANA timezone: the local calendar date
+ * (YYYY-MM-DD) plus the local hour/minute. Used by the dispatcher to gate each
+ * user's reminder on their own local time, and by onboarding's "send today?"
+ * decision. Combine with `fromISODate(date)` to reuse the UTC-based weekday/Monday
+ * helpers against the local calendar day.
+ */
+export function localWallClock(
+  date: Date,
+  timeZone: string,
+): { date: string; hour: number; minute: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return {
+    date: `${get("year")}-${get("month")}-${get("day")}`,
+    hour: Number(get("hour")),
+    minute: Number(get("minute")),
+  };
+}

@@ -42,6 +42,10 @@ const baseUser: User = {
   anchor_start: "2026-06-01", // Monday
   onboarding_state: "done",
   preferred_hour_utc: 1,
+  reminder_hour: 8,
+  reminder_minute: 0,
+  timezone: "Asia/Bangkok",
+  last_reminded_on: null,
   is_active: true,
   consent_at: "2026-06-01T00:00:00Z",
 };

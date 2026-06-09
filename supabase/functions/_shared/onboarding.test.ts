@@ -31,6 +31,10 @@ const blankUser: User = {
   anchor_start: null,
   onboarding_state: STATES.AWAITING_CONSENT,
   preferred_hour_utc: null,
+  reminder_hour: null,
+  reminder_minute: null,
+  timezone: "Asia/Bangkok",
+  last_reminded_on: null,
   is_active: false,
   consent_at: null,
 };
@@ -90,7 +94,7 @@ describe("limitations -> neck safety", () => {
     const r = handleOnboarding(STATES.AWAITING_LIMITATIONS, "lim:neck", blankUser, ctx);
     expect(r.updates.max_neck_load).toBe(1);
     expect(r.updates.limitations).toEqual({ neck: true });
-    expect(r.nextState).toBe(STATES.AWAITING_CONFIRM);
+    expect(r.nextState).toBe(STATES.AWAITING_REMINDER_TIME);
   });
 
   it("parses free-text limitations and flags neck within them", () => {
@@ -103,6 +107,45 @@ describe("limitations -> neck safety", () => {
     const r = handleOnboarding(STATES.AWAITING_LIMITATIONS, "lim:none", blankUser, ctx);
     expect(r.updates.max_neck_load).toBeGreaterThan(1);
     expect(r.updates.limitations).toEqual({});
+  });
+
+  it("advances to the reminder-time step after limitations", () => {
+    const r = handleOnboarding(STATES.AWAITING_LIMITATIONS, "lim:none", blankUser, ctx);
+    expect(r.nextState).toBe(STATES.AWAITING_REMINDER_TIME);
+    expect(r.keyboard).toBeDefined();
+  });
+});
+
+describe("reminder time", () => {
+  it("accepts a quick-button time and stores hour/minute", () => {
+    const r = handleOnboarding(STATES.AWAITING_REMINDER_TIME, "time:07:00", blankUser, ctx);
+    expect(r.error).toBeUndefined();
+    expect(r.updates.reminder_hour).toBe(7);
+    expect(r.updates.reminder_minute).toBe(0);
+    expect(r.nextState).toBe(STATES.AWAITING_CONFIRM);
+  });
+
+  it("accepts a custom typed HH:MM", () => {
+    const r = handleOnboarding(STATES.AWAITING_REMINDER_TIME, "07:30", blankUser, ctx);
+    expect(r.updates.reminder_hour).toBe(7);
+    expect(r.updates.reminder_minute).toBe(30);
+    expect(r.nextState).toBe(STATES.AWAITING_CONFIRM);
+  });
+
+  it("rejects an out-of-range time and keeps the state", () => {
+    const r = handleOnboarding(STATES.AWAITING_REMINDER_TIME, "25:00", blankUser, ctx);
+    expect(r.error).toBe(true);
+    expect(r.nextState).toBe(STATES.AWAITING_REMINDER_TIME);
+  });
+
+  it("rejects a malformed time", () => {
+    const r = handleOnboarding(STATES.AWAITING_REMINDER_TIME, "7pm", blankUser, ctx);
+    expect(r.error).toBe(true);
+  });
+
+  it("shows the chosen time in the confirm summary", () => {
+    const r = handleOnboarding(STATES.AWAITING_REMINDER_TIME, "time:18:00", blankUser, ctx);
+    expect(r.reply).toContain("18:00");
   });
 });
 
@@ -129,6 +172,7 @@ describe("full happy path", () => {
       [STATES.AWAITING_GOAL, "goal:recomp"],
       [STATES.AWAITING_DAYS, "days:4"],
       [STATES.AWAITING_LIMITATIONS, "lim:none"],
+      [STATES.AWAITING_REMINDER_TIME, "time:08:00"],
       [STATES.AWAITING_CONFIRM, "confirm:yes"],
     ];
     let last;
@@ -139,6 +183,8 @@ describe("full happy path", () => {
     }
     expect(last!.done).toBe(true);
     expect(user.days_per_week).toBe(4);
+    expect(user.reminder_hour).toBe(8);
+    expect(user.reminder_minute).toBe(0);
     expect(user.is_active).toBe(true);
   });
 });

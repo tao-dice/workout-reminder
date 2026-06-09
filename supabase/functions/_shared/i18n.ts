@@ -30,8 +30,8 @@ const messages = {
       "professional for any pain or injury.\n\nTap below to agree and begin.",
   },
   "onb.askName": {
-    th: "เยี่ยม! ให้เรียกคุณว่าอะไรดี? (ชื่อจริงของคุณ)",
-    en: "Great. What should I call you? (your first name)",
+    th: "เยี่ยม! ให้เรียกคุณว่าอะไรดี? (ชื่อเรียกของคุณ)",
+    en: "Great. What should I call you? (your aka)",
   },
   "onb.askSex": {
     th: "ขอบคุณ {name} เพศของคุณคืออะไร? (ไม่ได้ใช้ในการฝึก — เป้าหมายและข้อจำกัดเป็นตัวกำหนดแผน)",

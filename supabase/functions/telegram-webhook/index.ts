@@ -17,7 +17,7 @@ import {
 import { answerCallbackQuery, feedbackToLog, sendMessage } from "../_shared/telegram.ts";
 import { t } from "../_shared/i18n.ts";
 import type { GoalTemplate, User } from "../_shared/types.ts";
-import { localWallClock, toISODate } from "../_shared/dates.ts";
+import { fromISODate, isoDayOfWeek, localWallClock, mondayOf, toISODate } from "../_shared/dates.ts";
 
 Deno.serve(async (req) => {
   try {
@@ -135,7 +135,8 @@ async function driveOnboarding(
   await sendMessage(token, chatId, result.reply, result.keyboard);
 
   if (result.done) {
-    await generateFirstWeek(userId);
+    // Fire-and-forget: schedules background generation, returns immediately.
+    generateFirstWeek(userId);
   }
 }
 
@@ -170,8 +171,10 @@ async function recordFeedback(
   const patch = feedbackToLog(data);
   if (!patch) return;
 
-  const lang = await loadLang(supabase, userId);
-  const today = toISODate(new Date());
+  const { lang, timezone } = await loadLangTz(supabase, userId);
+  // Match by the user's LOCAL date: the reminder logs session_date in the user's
+  // timezone, so a bare-UTC date here would miss the row near local midnight.
+  const { date: today } = localWallClock(new Date(), timezone ?? "Asia/Bangkok");
   // Update today's row if the reminder already created one; otherwise insert.
   const { data: existing, error: selErr } = await supabase
     .from("workout_log")
@@ -185,9 +188,12 @@ async function recordFeedback(
     const { error } = await supabase.from("workout_log").update(patch).eq("id", existing[0].id);
     if (error) throw new Error(`workout_log update failed: ${error.message}`);
   } else {
+    // No reminder row yet today (feedback arrived first). day_focus is a legacy
+    // NOT NULL column, so source it from today's planned session if there is one.
+    const dayFocus = (await loadTodaysFocus(supabase, userId, today)) ?? "Workout";
     const { error } = await supabase
       .from("workout_log")
-      .insert({ user_id: userId, session_date: today, ...patch });
+      .insert({ user_id: userId, session_date: today, day_focus: dayFocus, ...patch });
     if (error) throw new Error(`workout_log insert failed: ${error.message}`);
   }
 
@@ -235,6 +241,36 @@ async function loadLang(supabase: SupabaseClient, userId: number): Promise<strin
   return (data?.lang as string) ?? null;
 }
 
+/** The user's planned-session focus for a local date (its local week + weekday), if any. */
+async function loadTodaysFocus(
+  supabase: SupabaseClient,
+  userId: number,
+  localDate: string,
+): Promise<string | null> {
+  const localMidnight = fromISODate(localDate);
+  const { data } = await supabase
+    .from("planned_sessions")
+    .select("focus")
+    .eq("user_id", userId)
+    .eq("week_start", toISODate(mondayOf(localMidnight)))
+    .eq("day_of_week", isoDayOfWeek(localMidnight))
+    .limit(1);
+  return (data?.[0]?.focus as string) ?? null;
+}
+
+/** Language + timezone (best-effort) — feedback needs the tz to match the local date. */
+async function loadLangTz(
+  supabase: SupabaseClient,
+  userId: number,
+): Promise<{ lang: string | null; timezone: string | null }> {
+  const { data } = await supabase
+    .from("users")
+    .select("lang, timezone")
+    .eq("telegram_user_id", userId)
+    .maybeSingle();
+  return { lang: (data?.lang as string) ?? null, timezone: (data?.timezone as string) ?? null };
+}
+
 async function onboardingCtx(supabase: SupabaseClient): Promise<OnboardingCtx> {
   const { data, error } = await supabase.from("goal_templates").select("goal, display_name");
   if (error) throw new Error(`goal_templates query failed: ${error.message}`);
@@ -245,19 +281,48 @@ async function onboardingCtx(supabase: SupabaseClient): Promise<OnboardingCtx> {
   return { goals };
 }
 
-/** Invoke the weekly-planner Edge Function to build this user's first week. */
-async function generateFirstWeek(userId: number): Promise<void> {
-  const url = `${requireEnv("SUPABASE_URL")}/functions/v1/weekly-planner`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${requireEnv("SUPABASE_SERVICE_ROLE_KEY")}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ user_id: userId }),
-  });
-  if (!res.ok) {
-    // Don't fail onboarding if the build hiccups — the next Sunday run covers it.
-    console.error(`first-week generation returned ${res.status} for user ${userId}`);
-  }
+/**
+ * Kick off first-week plan generation (for the CURRENT week the user is already
+ * in) WITHOUT blocking the webhook's reply to Telegram, so Telegram still gets a
+ * fast 200 and doesn't retry the update.
+ *
+ * The internal invoke is authenticated with the service-role key from the
+ * environment (never hardcoded) — weekly-planner has verify_jwt on, so an
+ * unauthenticated call is rejected with 401. We send it as both Authorization
+ * (bearer) and apikey, the headers the Supabase functions gateway expects.
+ *
+ * Errors are swallowed: a planning hiccup must not fail onboarding, and the
+ * Sunday cron still covers the upcoming week.
+ */
+function generateFirstWeek(userId: number): void {
+  const task = (async () => {
+    try {
+      const serviceKey = requireEnv("SUPABASE_SERVICE_ROLE_KEY");
+      const url = `${requireEnv("SUPABASE_URL")}/functions/v1/weekly-planner`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${serviceKey}`,
+          apikey: serviceKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ user_id: userId, current_week: true }),
+      });
+      if (!res.ok) {
+        console.error(`first-week generation returned ${res.status} for user ${userId}`);
+      }
+    } catch (err) {
+      console.error(
+        `first-week generation failed for user ${userId}: ${err instanceof Error ? err.message : "error"}`,
+      );
+    }
+  })();
+
+  // Let the Edge Runtime keep the instance alive until the task finishes even
+  // though we've already responded to Telegram. Outside Supabase (e.g. tests)
+  // there's no EdgeRuntime; the promise simply runs detached.
+  const runtime = (globalThis as {
+    EdgeRuntime?: { waitUntil(p: Promise<unknown>): void };
+  }).EdgeRuntime;
+  runtime?.waitUntil(task);
 }

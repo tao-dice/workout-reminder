@@ -7,7 +7,7 @@
 //   2. validatePlan      — every chosen movement must come from that pool, so
 //      "neck_load <= max_neck_load" is structurally guaranteed in the output.
 
-import { blockWeekFor, fromISODate, nextWeekStart, toISODate } from "./dates.ts";
+import { blockWeekFor, fromISODate, localWallClock, mondayOf, nextWeekStart, toISODate } from "./dates.ts";
 import { t } from "./i18n.ts";
 import type {
   ExerciseLibraryRow,
@@ -40,6 +40,22 @@ export type WeekContext = {
 /** Resolve next week's start + block-week for a user, from `now`. */
 export function weekContextFor(user: User, now: Date): WeekContext {
   const weekStartDate = nextWeekStart(now);
+  const anchor = user.anchor_start ? fromISODate(user.anchor_start) : weekStartDate;
+  return {
+    weekStart: toISODate(weekStartDate),
+    blockWeek: blockWeekFor(anchor, weekStartDate),
+  };
+}
+
+/**
+ * Resolve the CURRENT week's start + block-week for a user, in their timezone —
+ * the Monday of the week containing "now" locally. Used to build a user's first
+ * plan right after onboarding so they get sessions for the week they're already
+ * in (the Sunday cron handles the upcoming week for everyone else).
+ */
+export function currentWeekContextFor(user: User, now: Date): WeekContext {
+  const { date: localDate } = localWallClock(now, user.timezone ?? "Asia/Bangkok");
+  const weekStartDate = mondayOf(fromISODate(localDate));
   const anchor = user.anchor_start ? fromISODate(user.anchor_start) : weekStartDate;
   return {
     weekStart: toISODate(weekStartDate),

@@ -9,6 +9,7 @@ import {
 } from "./dates.ts";
 import {
   buildExercisePool,
+  currentWeekContextFor,
   deterministicPlan,
   formatPlannedSession,
   repBounds,
@@ -88,6 +89,22 @@ describe("weekContextFor", () => {
     const ctx = weekContextFor(baseUser, fromISODate("2026-06-07")); // Sunday
     expect(ctx.weekStart).toBe("2026-06-08");
     expect(ctx.blockWeek).toBe(2);
+  });
+});
+
+describe("currentWeekContextFor", () => {
+  it("plans the current week (Monday of the user's local week)", () => {
+    const ctx = currentWeekContextFor(baseUser, fromISODate("2026-06-10")); // Wed
+    expect(ctx.weekStart).toBe("2026-06-08"); // Monday of the same week, not next
+    expect(ctx.blockWeek).toBe(2);
+  });
+
+  it("uses the user's timezone to decide the local week", () => {
+    // 2026-06-08 00:30 UTC is still Sunday 2026-06-07 in a UTC-7 zone, so the
+    // current week's Monday is the prior one — not the UTC week's Monday.
+    const user: User = { ...baseUser, timezone: "America/Los_Angeles" };
+    const ctx = currentWeekContextFor(user, new Date("2026-06-08T00:30:00Z"));
+    expect(ctx.weekStart).toBe("2026-06-01");
   });
 });
 

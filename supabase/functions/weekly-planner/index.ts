@@ -18,6 +18,7 @@ import { callPlanner } from "../_shared/claude.ts";
 import {
   buildExercisePool,
   buildPlannerUserContent,
+  currentWeekContextFor,
   deterministicPlan,
   PLANNER_SYSTEM_PROMPT,
   plannedSessionRows,
@@ -47,11 +48,12 @@ Deno.serve(async (req) => {
       requireEnv("SUPABASE_SERVICE_ROLE_KEY"),
     );
 
-    // Optional single-user mode: the webhook posts {user_id} to build one
-    // user's first week right after onboarding. No body = the scheduled
-    // all-active-users run.
+    // Optional single-user mode: the webhook posts {user_id, current_week:true}
+    // to build one user's first plan for the week they're already in, right after
+    // onboarding. No body = the scheduled all-active-users run for next week.
     const body = await req.json().catch(() => ({}));
     const onlyUserId = typeof body?.user_id === "number" ? body.user_id : null;
+    const currentWeek = body?.current_week === true;
 
     let query = supabase.from("users").select("*").eq("is_active", true);
     if (onlyUserId !== null) query = query.eq("telegram_user_id", onlyUserId);
@@ -63,7 +65,7 @@ Deno.serve(async (req) => {
 
     const results: { user_id: number; status: string; sessions?: number }[] = [];
     for (const user of (users ?? []) as User[]) {
-      results.push(await planForUser(supabase, user, library));
+      results.push(await planForUser(supabase, user, library, currentWeek));
     }
 
     return json({ ok: true, planned: results.length, results });
@@ -78,6 +80,7 @@ async function planForUser(
   supabase: SupabaseClient,
   user: User,
   library: ExerciseLibraryRow[],
+  currentWeek: boolean,
 ): Promise<{ user_id: number; status: string; sessions?: number }> {
   try {
     if (!user.goal || !user.days_per_week) {
@@ -91,7 +94,9 @@ async function planForUser(
     const split = splitName ? await loadSplit(supabase, splitName) : null;
     if (!split) return { user_id: user.telegram_user_id, status: "skipped:no-split-template" };
 
-    const { weekStart, blockWeek } = weekContextFor(user, new Date());
+    const { weekStart, blockWeek } = currentWeek
+      ? currentWeekContextFor(user, new Date())
+      : weekContextFor(user, new Date());
     const pool = buildExercisePool(library, user);
     if (pool.length === 0) {
       return { user_id: user.telegram_user_id, status: "skipped:empty-pool" };
